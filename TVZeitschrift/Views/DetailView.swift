@@ -4,6 +4,7 @@ struct DetailView: View {
     @EnvironmentObject var store: EPGStore
     @Environment(\.dismiss) private var dismiss
     @State var programme: Programme
+    @State private var showPreview = false
 
     var body: some View {
         let ch = store.channel(programme.channelID)
@@ -76,6 +77,18 @@ struct DetailView: View {
                         }
                         .buttonStyle(.plain)
 
+                        if ![.film, .news, .sport].contains(programme.genre) {
+                            Button { showPreview = true } label: {
+                                Label("Was passiert in den nächsten Folgen?", systemImage: "text.book.closed.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Theme.dim)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 11)
+                                    .glass(14)
+                            }
+                            .buttonStyle(.plain)
+                        }
+
                         if let d = programme.desc {
                             Text(d).font(.body).foregroundStyle(Theme.dim).lineSpacing(3)
                         }
@@ -112,6 +125,10 @@ struct DetailView: View {
                 }
             }
             .ignoresSafeArea(edges: .top)
+        }
+        .sheet(isPresented: $showPreview) {
+            NavigationStack { EpisodePreviewView(title: programme.title) }
+                .environmentObject(store)
         }
     }
 

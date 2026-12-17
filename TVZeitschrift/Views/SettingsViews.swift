@@ -108,10 +108,21 @@ struct FollowHeader: View {
     var body: some View {
         let on = store.isFollowed(title)
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(Theme.display(18)).foregroundStyle(Theme.text).lineLimit(2)
-                Text(count == 1 ? "1 Termin" : "\(count) Termine").font(.caption).foregroundStyle(Theme.muted)
+            NavigationLink {
+                EpisodePreviewView(title: title)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(Theme.display(18)).foregroundStyle(Theme.text).lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    HStack(spacing: 4) {
+                        Text(count == 1 ? "1 Termin ·" : "\(count) Termine ·")
+                        Text("Vorschau").foregroundStyle(Theme.pink)
+                        Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(Theme.pink)
+                    }
+                    .font(.caption).foregroundStyle(Theme.muted)
+                }
             }
+            .buttonStyle(.plain)
             Spacer()
             Button {
                 Task { await store.toggleFollow(title) }
