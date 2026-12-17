@@ -1,0 +1,78 @@
+# Bauanleitung für Codemagic (https://codemagic.io) – 500 freie Mac-Minuten pro Monat.
+# Jeder Push auf "main" baut automatisch eine unsignierte IPA.
+workflows:
+  ipa:
+    name: TV-Zeitschrift IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 40
+    environment:
+      xcode: '16.4'
+      groups:
+      - github
+    scripts:
+    - name: Quellcode vorbereiten
+      script: |
+        if [ -f TVZeitschrift.zip ]; then
+          unzip -oq TVZeitschrift.zip -d src
+          DIR=$(dirname "$(find src -maxdepth 3 -name TVZeitschrift.xcodeproj -type d | head -1)")
+          echo "PROJ_DIR=$DIR" >> "$CM_ENV"
+        else
+          echo "PROJ_DIR=." >> "$CM_ENV"
+        fi
+    - name: Xcode-Version
+      script: |
+        xcodebuild -version
+    - name: App bauen (unsigniert)
+      script: |
+        cd "$CM_BUILD_DIR/${PROJ_DIR}"
+        set -o pipefail
+        xcodebuild \
+          -project TVZeitschrift.xcodeproj \
+          -target TVZeitschrift \
+          -configuration Release \
+          -sdk iphoneos \
+          SYMROOT="$PWD/build" \
+          CODE_SIGNING_ALLOWED=NO \
+          CODE_SIGNING_REQUIRED=NO \
+          CODE_SIGN_IDENTITY="" \
+          build 2>&1 | tee build.log | grep -E "error:|warning: .*deprecated|BUILD (SUCCEEDED|FAILED)" || true
+        # Nur weitermachen, wenn wirklich fehlerfrei gebaut wurde (sonst keine kaputte IPA veröffentlichen)
+        grep -q "BUILD SUCCEEDED" build.log
+        test -f build/Release-iphoneos/TVZeitschrift.app/TVZeitschrift
+    - name: IPA packen
+      script: |
+        cd "$CM_BUILD_DIR/${PROJ_DIR}"
+        mkdir -p Payload
+        cp -R build/Release-iphoneos/TVZeitschrift.app Payload/
+        # Ad-hoc-Signatur, damit Signier-Apps (ArcticSign) alles übernehmen
+        codesign --force --sign - Payload/TVZeitschrift.app
+        zip -qry "$CM_BUILD_DIR/TV-Zeitschrift.ipa" Payload
+    - name: Als GitHub-Release veröffentlichen (fester Download-Link)
+      script: |
+        REPO=pahez331/TV-Zeitschrift
+        TAG="build-cm-${BUILD_NUMBER}"
+        IPA=$(ls $CM_BUILD_DIR/TV-Zeitschrift.ipa 2>/dev/null | head -1)
+        [ -f "$IPA" ] || { echo "Keine IPA gefunden"; exit 1; }
+        NAME=$(basename "$IPA")
+        GITHUB_TOKEN=$(env | grep -E '^[^=]+=(github_pat_|ghp_)' | head -1 | cut -d= -f2- | tr -d ' \r\n\t')
+        echo "Schlüssel: ${#GITHUB_TOKEN} Zeichen, beginnt mit ${GITHUB_TOKEN:0:11}…"
+        [ -n "$GITHUB_TOKEN" ] || { echo "Kein GitHub-Schlüssel (github_pat_…) in der Gruppe github gefunden."; exit 1; }
+        REL=$(curl -sS -X POST "https://api.github.com/repos/$REPO/releases" \
+          -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" \
+          -d "{\"tag_name\":\"$TAG\",\"target_commitish\":\"$CM_COMMIT\",\"name\":\"TV-Zeitschrift Build $BUILD_NUMBER\",\"make_latest\":\"true\"}")
+        ID=$(echo "$REL" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("id",""))')
+        if [ -z "$ID" ]; then echo "Release konnte nicht angelegt werden:"; echo "$REL" | head -c 600; exit 1; fi
+        curl -sS -X POST "https://uploads.github.com/repos/$REPO/releases/$ID/assets?name=$NAME" \
+          -H "Authorization: Bearer $GITHUB_TOKEN" -H "Content-Type: application/octet-stream" \
+          --data-binary @"$IPA" | python3 -c 'import sys,json; print("Download:", json.load(sys.stdin).get("browser_download_url"))'
+        echo "Fester Link: https://github.com/$REPO/releases/latest/download/$NAME"
+    artifacts:
+    - TV-Zeitschrift.ipa
+    - '**/build.log'
+    triggering:
+      events:
+      - push
+      branch_patterns:
+      - pattern: main
+        include: true
+      cancel_previous_builds: true
