@@ -2,13 +2,14 @@
 
 iOS-App (SwiftUI, iOS 17+) – modernes TV-Programm nach Vorbild der KLACK-App, dunkles Glas-Design mit Pink-Violett-Akzent.
 
-## Funktionen (Version 1)
+## Funktionen
 
-- **Programm** – alle eigenen Sender untereinander, je Sender eine wischbare Zeile (jetzt → danach → …) mit Bild, Logo, Uhrzeit, Genre, Fortschrittsbalken, „seit / noch X Min.“ und „Danach“
+- **Programm** – alle eigenen Sender untereinander, je Sender eine wischbare Zeile (jetzt → danach → …); wischt man eine Zeile, laufen alle anderen zeitlich mit
 - **Zeitwahl** – Jetzt, 20:15, 22:00, Nacht oder beliebiger Tag + Uhrzeit (Tippen auf den Titel oben)
 - **TV-Knopf** – einzelnen Sender mit ganzem Tagesprogramm anzeigen, Live-Link ins Netz
 - **Übersicht** – Zeitleiste aller Sender (Sender untereinander, Zeit nach rechts) mit Jetzt-Linie
-- **Tipps** – läuft gerade, 20:15 auf allen Sendern, Spielfilme des Tages, Merkliste
+- **Suche** – auch Abkürzungen (z. B. „GZSZ“), voller Vorschautext, Glocke „Jede Folge“ für Mitteilungen vor jeder Folge
+- **Widget** „Heute 20:15“ (klein, mittel, groß) – ab 23 Uhr das Programm von morgen
 - **Streaming** – Live-TV im Netz (ARD, ZDF, arte, RTL+, Joyn …), Mediatheken, Streaming-Dienste
 - **Genre** – Spielfilm, Serie, Doku, Sport, Nachrichten, Kinder, Show, Magazin
 - **Details** – großes Bild, Beschreibung, Darsteller, Merken, Erinnerung (5 Min. vorher), Mediathek-Suche, Teilen, weitere Termine

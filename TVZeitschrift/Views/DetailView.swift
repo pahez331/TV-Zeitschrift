@@ -62,6 +62,20 @@ struct DetailView: View {
 
                         actions(ch)
 
+                        let following = store.isFollowed(programme.title)
+                        Button {
+                            Task { await store.toggleFollow(programme.title) }
+                        } label: {
+                            Label(following ? "Erinnerung bei jeder Folge ist an" : "Bei jeder Folge erinnern",
+                                  systemImage: following ? "bell.badge.fill" : "bell.badge")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(following ? Theme.amber : Theme.dim)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .glass(14)
+                        }
+                        .buttonStyle(.plain)
+
                         if let d = programme.desc {
                             Text(d).font(.body).foregroundStyle(Theme.dim).lineSpacing(3)
                         }

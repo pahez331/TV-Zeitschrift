@@ -1,4 +1,14 @@
 import SwiftUI
+import UserNotifications
+
+/// Erinnerungen auch zeigen, wenn die App offen ist
+final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = NotificationDelegate()
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound, .list])
+    }
+}
 
 @main
 struct TVZeitschriftApp: App {
@@ -8,6 +18,7 @@ struct TVZeitschriftApp: App {
     init() {
         // Größerer Bild-Zwischenspeicher für Sendungsbilder und Logos
         URLCache.shared = URLCache(memoryCapacity: 60 * 1024 * 1024, diskCapacity: 300 * 1024 * 1024)
+        UNUserNotificationCenter.current().delegate = NotificationDelegate.shared
     }
 
     var body: some Scene {
@@ -17,6 +28,7 @@ struct TVZeitschriftApp: App {
                 .preferredColorScheme(.dark)
                 .task {
                     await store.refreshIfNeeded()
+                    await store.afterDataChange()
                     while !Task.isCancelled {
                         try? await Task.sleep(for: .seconds(30))
                         store.tick()
@@ -42,8 +54,8 @@ struct RootView: View {
                 .tabItem { Label("Programm", systemImage: "list.bullet.rectangle.portrait.fill") }
             GridView(detail: $detail)
                 .tabItem { Label("Übersicht", systemImage: "square.grid.3x3.fill") }
-            TippsView(detail: $detail)
-                .tabItem { Label("Tipps", systemImage: "star.fill") }
+            SearchView(detail: $detail)
+                .tabItem { Label("Suche", systemImage: "magnifyingglass") }
             StreamingView()
                 .tabItem { Label("Streaming", systemImage: "play.rectangle.on.rectangle.fill") }
             GenreView(detail: $detail)

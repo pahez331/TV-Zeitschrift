@@ -1,5 +1,7 @@
 import SwiftUI
 import UserNotifications
+import WidgetKit
+import UIKit
 
 enum LoadState: Equatable {
     case idle
@@ -38,7 +40,19 @@ final class EPGStore: ObservableObject {
     @Published var state: LoadState = .idle
     @Published private(set) var lastUpdate: Date?
     @Published var now = Date()
-    @Published var timeMode: TimeMode = .now
+    @Published var timeMode: TimeMode = .now { didSet { markSync(origin: nil); syncTime = nil } }
+    /// Wann/wer zuletzt gewischt hat – damit mitlaufende Zeilen nicht selbst die Zeit verstellen
+    private(set) var syncStamp = Date.distantPast
+    private(set) var syncOrigin: String?
+    func markSync(origin: String?) { syncStamp = Date(); syncOrigin = origin }
+    func isFollowerMoving(_ channelID: String) -> Bool {
+        syncOrigin != channelID && Date().timeIntervalSince(syncStamp) < 0.9
+    }
+    /// Zeitpunkt, zu dem eine Zeile gewischt wurde – alle Zeilen laufen mit
+    @Published var syncTime: Date?
+    /// Serien/Sendungen, an die immer erinnert wird (kleingeschriebene Titel)
+    @Published private(set) var followed: [String] = []
+    @Published var leadMinutes: Int { didSet { UserDefaults.standard.set(leadMinutes, forKey: "leadMinutes") } }
     @Published private(set) var watchlist: [Programme] = []
     @Published private(set) var reminders: Set<String> = []
 
@@ -57,10 +71,15 @@ final class EPGStore: ObservableObject {
             watchlist = w.filter { $0.stop > Date().addingTimeInterval(-86400) }
         }
         reminders = Set(ud.stringArray(forKey: "reminders") ?? [])
+        followed = ud.stringArray(forKey: "followed") ?? []
+        leadMinutes = ud.object(forKey: "leadMinutes") as? Int ?? 5
         loadCache()
     }
 
     // MARK: - Abgeleitete Werte
+
+    /// Angezeigte Zeit (gewischte Zeit oder gewählte Zeit)
+    var shownTime: Date { syncTime ?? refTime }
 
     var refTime: Date {
         switch timeMode {
@@ -120,9 +139,20 @@ final class EPGStore: ObservableObject {
         let t = q.trimmingCharacters(in: .whitespaces).lowercased()
         guard t.count >= 2 else { return [] }
         let limit = Date().addingTimeInterval(-3600)
+        let compact = !t.contains(" ") && t.count <= 6
         return allProgrammes
-            .filter { $0.stop > limit && ($0.title.lowercased().contains(t) || ($0.subtitle?.lowercased().contains(t) ?? false)) }
+            .filter { p in
+                guard p.stop > limit else { return false }
+                let title = p.title.lowercased()
+                if title.contains(t) || (p.subtitle?.lowercased().contains(t) ?? false) { return true }
+                // Abkürzungen wie „gzsz“ → „Gute Zeiten, schlechte Zeiten“
+                return compact && Self.initials(title) == t
+            }
             .sorted { $0.start < $1.start }
+    }
+
+    static func initials(_ s: String) -> String {
+        String(s.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).compactMap(\.first))
     }
 
     func otherAirings(of p: Programme) -> [Programme] {
@@ -196,6 +226,7 @@ final class EPGStore: ObservableObject {
         if !missing {
             lastParsedSelection = selectedIDs
             saveCache()
+            await afterDataChange()
             return
         }
         guard FileManager.default.fileExists(atPath: rawURL.path) else { await refresh(); return }
@@ -223,14 +254,30 @@ final class EPGStore: ObservableObject {
         lastUpdate = Date()
         lastParsedSelection = selectedIDs
         saveCache()
+        await afterDataChange()
+    }
+
+    /// Widget füttern und Serien-Erinnerungen neu planen
+    func afterDataChange() async {
+        await writeWidget()
+        await rescheduleFollowed()
     }
 
     private func apply(channels: [Channel], programmes: [Programme]) {
+        let channels = channels.map { c -> Channel in var c = c; c.name = Self.cleanName(c.name); return c }
         allChannels = channels.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         var map: [String: [Programme]] = [:]
         for p in programmes { map[p.channelID, default: []].append(p) }
         for k in map.keys { map[k]?.sort { $0.start < $1.start } }
         byChannel = map
+    }
+
+    /// „DE - Das Erste“ → „Das Erste“
+    static func cleanName(_ n: String) -> String {
+        var s = n
+        if let r = s.range(of: #"^[A-Z]{2}\s*[-:|]\s*"#, options: .regularExpression) { s.removeSubrange(r) }
+        for suffix in [" HD", " DE"] where s.hasSuffix(suffix) { s.removeLast(suffix.count) }
+        return s.isEmpty ? n : s
     }
 
     private func saveCache() {
@@ -264,17 +311,126 @@ final class EPGStore: ObservableObject {
             guard ok else { state = .failed("Mitteilungen sind für die App nicht erlaubt (Einstellungen → Mitteilungen)."); return }
             let content = UNMutableNotificationContent()
             content.title = p.title
-            content.body = "Beginnt um \(p.start.hm) auf \(channel(p.channelID)?.name ?? "TV")"
+            content.body = reminderText(p)
             content.sound = .default
-            let fire = max(Date().addingTimeInterval(5), p.start.addingTimeInterval(-5 * 60))
-            let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: fire)
-            let req = UNNotificationRequest(identifier: p.id, content: content,
-                                            trigger: UNCalendarNotificationTrigger(dateMatching: comps, repeats: false))
-            try? await center.add(req)
+            try? await center.add(request(for: p, id: p.id, content: content))
             reminders.insert(p.id)
             if !isWatched(p) { toggleWatch(p) }
         }
         UserDefaults.standard.set(Array(reminders), forKey: "reminders")
+    }
+
+    private func reminderText(_ p: Programme) -> String {
+        let ch = channel(p.channelID)?.name ?? "TV"
+        let head = leadMinutes == 0 ? "Jetzt auf \(ch)" : "Um \(p.start.hm) auf \(ch)"
+        if let s = p.subtitle { return "\(head) – \(s)" }
+        return head
+    }
+
+    private func request(for p: Programme, id: String, content: UNNotificationContent) -> UNNotificationRequest {
+        let fire = max(Date().addingTimeInterval(5), p.start.addingTimeInterval(TimeInterval(-leadMinutes * 60)))
+        let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: fire)
+        return UNNotificationRequest(identifier: id, content: content,
+                                     trigger: UNCalendarNotificationTrigger(dateMatching: comps, repeats: false))
+    }
+
+    // MARK: - Serien-Erinnerung (alle Folgen)
+
+    func isFollowed(_ title: String) -> Bool { followed.contains(title.lowercased()) }
+
+    func toggleFollow(_ title: String) async {
+        let key = title.lowercased()
+        if let i = followed.firstIndex(of: key) {
+            followed.remove(at: i)
+        } else {
+            let ok = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
+            guard ok else { state = .failed("Mitteilungen sind für die App nicht erlaubt (Einstellungen → Mitteilungen)."); return }
+            followed.append(key)
+        }
+        UserDefaults.standard.set(followed, forKey: "followed")
+        await rescheduleFollowed()
+    }
+
+    /// Kommende Termine der gemerkten Serien
+    func followedAirings() -> [Programme] {
+        let now = Date()
+        let keys = Set(followed)
+        return allProgrammes.filter { $0.start > now && keys.contains($0.title.lowercased()) }.sorted { $0.start < $1.start }
+    }
+
+    func rescheduleFollowed() async {
+        let center = UNUserNotificationCenter.current()
+        let pending = await center.pendingNotificationRequests()
+        center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifier).filter { $0.hasPrefix("follow|") })
+        guard !followed.isEmpty else { return }
+        // iOS erlaubt max. 64 geplante Mitteilungen – die nächsten 50 reichen
+        for p in followedAirings().filter({ !reminders.contains($0.id) }).prefix(50) {
+            let content = UNMutableNotificationContent()
+            content.title = p.title
+            content.body = reminderText(p)
+            content.sound = .default
+            try? await center.add(request(for: p, id: "follow|" + p.id, content: content))
+        }
+    }
+
+    func rescheduleEverything() async {
+        let center = UNUserNotificationCenter.current()
+        center.removeAllPendingNotificationRequests()
+        for p in watchlist where reminders.contains(p.id) && p.start > Date() {
+            let content = UNMutableNotificationContent()
+            content.title = p.title
+            content.body = reminderText(p)
+            content.sound = .default
+            try? await center.add(request(for: p, id: p.id, content: content))
+        }
+        await rescheduleFollowed()
+    }
+
+    // MARK: - Widget (20:15)
+
+    private var logoCache: [String: Data] = [:]
+
+    func primetime(on day: Date) -> [Programme] {
+        let cal = Calendar.current
+        guard let a = cal.date(bySettingHour: 20, minute: 0, second: 0, of: day),
+              let b = cal.date(bySettingHour: 20, minute: 31, second: 0, of: day) else { return [] }
+        return channels.compactMap { ch in
+            store_first(ch.id) { $0.start >= a && $0.start < b }
+                ?? store_first(ch.id) { $0.isRunning(at: a.addingTimeInterval(15 * 60)) }
+        }
+    }
+
+    private func store_first(_ ch: String, _ f: (Programme) -> Bool) -> Programme? {
+        programmes(for: ch).first(where: f)
+    }
+
+    func writeWidget() async {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        var days: [WidgetDay] = []
+        for off in 0..<2 {
+            guard let d = cal.date(byAdding: .day, value: off, to: today) else { continue }
+            let items = primetime(on: d).map {
+                WidgetItem(channelID: $0.channelID, channel: channel($0.channelID)?.name ?? "",
+                           start: $0.start, stop: $0.stop, title: $0.title, info: $0.genreLine)
+            }
+            days.append(WidgetDay(date: d, items: items))
+        }
+        for ch in channels.prefix(12) where logoCache[ch.id] == nil {
+            guard let s = ch.logo, let url = URL(string: s),
+                  let res = try? await URLSession.shared.data(from: url),
+                  let img = UIImage(data: res.0) else { continue }
+            let size = CGSize(width: 64, height: 64)
+            let small = UIGraphicsImageRenderer(size: size).image { _ in
+                let r = min(size.width / img.size.width, size.height / img.size.height)
+                let w = img.size.width * r, h = img.size.height * r
+                img.draw(in: CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h))
+            }
+            logoCache[ch.id] = small.pngData()
+        }
+        let ids = Set(channels.prefix(12).map(\.id))
+        SharedBridge.write(WidgetBlob(updated: Date(), days: days, logos: logoCache.filter { ids.contains($0.key) }))
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     private func save(_ v: [String], _ key: String) { UserDefaults.standard.set(v, forKey: key) }

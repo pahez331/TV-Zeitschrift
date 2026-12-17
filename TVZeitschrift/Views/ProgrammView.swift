@@ -5,7 +5,6 @@ struct ProgrammView: View {
     @Binding var detail: Programme?
     @State private var showTimePicker = false
     @State private var showChannels = false
-    @State private var showSearch = false
     @State private var showMenu = false
     @State private var singleChannel: Channel?
 
@@ -14,7 +13,7 @@ struct ProgrammView: View {
             ZStack(alignment: .top) {
                 AppBackground()
                 ScrollView {
-                    LazyVStack(spacing: 12) {
+                    LazyVStack(spacing: 10) {
                         TimeChips(showPicker: $showTimePicker)
                             .padding(.bottom, 4)
                         if store.channels.isEmpty {
@@ -38,8 +37,9 @@ struct ProgrammView: View {
                     Button { showTimePicker = true } label: {
                         VStack(spacing: 0) {
                             HStack(spacing: 4) {
-                                Text(Fmt.dayName(store.refTime)).foregroundStyle(Theme.text)
-                                Text(store.refTime.hm).foregroundStyle(Theme.pink)
+                                Text(Fmt.dayName(store.shownTime)).foregroundStyle(Theme.text)
+                                Text(store.shownTime.hm).foregroundStyle(Theme.pink)
+                                    .contentTransition(.numericText())
                             }
                             .font(.headline)
                             Text("\(store.channels.count) Sender").font(.caption).foregroundStyle(Theme.muted)
@@ -48,7 +48,6 @@ struct ProgrammView: View {
                     .buttonStyle(.plain)
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button { showSearch = true } label: { Image(systemName: "magnifyingglass") }
                     Button { showChannels = true } label: { Image(systemName: "tv") }
                 }
             }
@@ -64,7 +63,6 @@ struct ProgrammView: View {
                     singleChannel = ch
                 }
             }
-            .sheet(isPresented: $showSearch) { SearchView(detail: $detail) }
             .sheet(isPresented: $showMenu) { MenuView() }
         }
     }
@@ -85,7 +83,7 @@ struct TimeChips: View {
     }
 
     private func isAt(_ h: Int, _ m: Int) -> Bool {
-        guard case .at(let d) = store.timeMode else { return false }
+        guard store.syncTime == nil, case .at(let d) = store.timeMode else { return false }
         let c = Calendar.current.dateComponents([.hour, .minute], from: d)
         return c.hour == h && c.minute == m
     }
@@ -93,7 +91,7 @@ struct TimeChips: View {
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                Chip(title: "Jetzt", icon: "dot.radiowaves.left.and.right", active: store.timeMode == .now) {
+                Chip(title: "Jetzt", icon: "dot.radiowaves.left.and.right", active: store.timeMode == .now && store.syncTime == nil) {
                     withAnimation { store.timeMode = .now }
                 }
                 Chip(title: "20:15", active: isAt(20, 15)) { withAnimation { store.timeMode = .at(at(20, 15)) } }
@@ -154,28 +152,38 @@ struct ChannelRow: View {
     let channel: Channel
     @Binding var detail: Programme?
     var openChannel: () -> Void
+    @State private var pos: String?
+
+    private var items: [Programme] { store.lineup(on: channel.id, at: store.refTime, count: 10) }
+
+    /// Sendung, die zur gemeinsamen (gewischten) Zeit läuft
+    private func target() -> String? {
+        let list = items
+        let t = store.shownTime
+        return (list.first { $0.isRunning(at: t) } ?? list.first { $0.start >= t } ?? list.last)?.id
+    }
 
     var body: some View {
         let ref = store.refTime
-        let items = store.lineup(on: channel.id, at: ref, count: 6)
+        let list = items
         Group {
-            if items.isEmpty {
+            if list.isEmpty {
                 HStack(spacing: 12) {
-                    ChannelLogo(channel: channel, size: 44)
+                    ChannelLogo(channel: channel, size: 40)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(channel.name).font(.headline)
                         Text("Keine Programmdaten").font(.subheadline).foregroundStyle(Theme.muted)
                     }
                     Spacer()
                 }
-                .padding(12)
-                .glass(20)
+                .padding(10)
+                .glass(18)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 10) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, p in
+                        ForEach(Array(list.enumerated()), id: \.element.id) { idx, p in
                             ProgrammeCard(programme: p, channel: channel, ref: ref,
-                                          next: idx + 1 < items.count ? items[idx + 1] : store.next(after: p),
+                                          next: idx + 1 < list.count ? list[idx + 1] : store.next(after: p),
                                           openChannel: openChannel)
                                 .containerRelativeFrame(.horizontal) { w, _ in w - 26 }
                                 .onTapGesture { detail = p }
@@ -185,6 +193,22 @@ struct ChannelRow: View {
                 }
                 .scrollTargetBehavior(.viewAligned)
                 .scrollClipDisabled()
+                .scrollPosition(id: $pos, anchor: .leading)
+                .onAppear { pos = target() }
+                .onChange(of: store.syncTime) { _, _ in
+                    let t = target()
+                    if t != pos { withAnimation(.snappy) { pos = t } }
+                }
+                .onChange(of: list.first?.id) { _, _ in pos = target() }
+                .onChange(of: pos) { _, new in
+                    // Nur auf echtes Wischen reagieren, nicht auf das Mitlaufen
+                    guard let new, new != target(), !store.isFollowerMoving(channel.id),
+                          let p = list.first(where: { $0.id == new }) else { return }
+                    store.markSync(origin: channel.id)
+                    withAnimation(.snappy) {
+                        store.syncTime = (p.id == list.first?.id) ? nil : p.start
+                    }
+                }
             }
         }
     }
@@ -203,69 +227,65 @@ struct ProgrammeCard: View {
         HStack(spacing: 0) {
             ZStack(alignment: .topLeading) {
                 ProgrammeImage(programme: programme, channel: channel)
-                    .frame(width: 118)
+                    .frame(width: 96)
                     .frame(maxHeight: .infinity)
                 Button(action: openChannel) {
-                    ChannelLogo(channel: channel, size: 30)
+                    ChannelLogo(channel: channel, size: 26)
                         .shadow(color: .black.opacity(0.4), radius: 4, y: 2)
                 }
                 .buttonStyle(.plain)
-                .padding(8)
+                .padding(6)
             }
-            .frame(width: 118)
+            .frame(width: 96)
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(channel.name).font(.caption.weight(.bold)).foregroundStyle(Theme.dim).lineLimit(1)
+                    Text(channel.name).font(.caption2.weight(.bold)).foregroundStyle(Theme.dim).lineLimit(1)
                     Text("\(programme.start.hm)–\(programme.stop.hm)")
-                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .font(.caption2.weight(.semibold).monospacedDigit())
                         .foregroundStyle(Theme.pink)
                     Spacer(minLength: 0)
-                    if store.hasReminder(programme) {
+                    if store.hasReminder(programme) || store.isFollowed(programme.title) {
                         Image(systemName: "bell.fill").font(.caption2).foregroundStyle(Theme.amber)
                     } else if store.isWatched(programme) {
                         Image(systemName: "bookmark.fill").font(.caption2).foregroundStyle(Theme.cyan)
                     }
-                    if programme.isTip {
-                        Image(systemName: "star.fill").font(.caption2).foregroundStyle(Theme.amber)
-                    }
                 }
                 Text(programme.title)
-                    .font(Theme.display(17))
+                    .font(Theme.display(16))
                     .foregroundStyle(Theme.text)
-                    .lineLimit(2)
+                    .lineLimit(1)
                 Text(programme.genreLine)
-                    .font(.caption)
+                    .font(.caption2)
                     .foregroundStyle(Theme.muted)
                     .lineLimit(1)
-                Spacer(minLength: 2)
+                Spacer(minLength: 0)
                 if running {
-                    ProgressLine(value: programme.progress(at: ref))
-                    HStack {
-                        Text("seit \(Fmt.minutes(ref.timeIntervalSince(programme.start)))")
-                        Spacer()
+                    HStack(spacing: 8) {
+                        ProgressLine(value: programme.progress(at: ref), height: 3)
                         Text("noch \(Fmt.minutes(programme.stop.timeIntervalSince(ref)))")
+                            .font(.caption2.weight(.medium).monospacedDigit())
+                            .foregroundStyle(Theme.muted)
+                            .fixedSize()
                     }
-                    .font(.caption2.weight(.medium).monospacedDigit())
-                    .foregroundStyle(Theme.muted)
-                } else {
-                    Text(programme.start > ref ? "in \(Fmt.minutes(programme.start.timeIntervalSince(ref)))" : "")
+                } else if programme.start > ref {
+                    Text("in \(Fmt.minutes(programme.start.timeIntervalSince(ref)))")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(Theme.muted)
                 }
                 if let next {
                     Text("Danach \(next.start.hm): \(next.title)")
-                        .font(.caption)
+                        .font(.caption2)
                         .foregroundStyle(Theme.dim)
                         .lineLimit(1)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(height: 146)
-        .glass(20)
+        .frame(height: 104)
+        .glass(18)
         .contentShape(Rectangle())
     }
 }
@@ -305,7 +325,7 @@ struct ChannelDayView: View {
                             Text("Für diesen Tag liegen keine Daten vor.").foregroundStyle(Theme.muted).padding(.top, 40)
                         }
                         ForEach(list) { p in
-                            ListRow(programme: p, showChannel: false)
+                            ListRow(programme: p, showChannel: false, showDesc: true)
                                 .id(p.id)
                                 .onTapGesture { detail = p }
                         }
@@ -333,6 +353,8 @@ struct ListRow: View {
     let programme: Programme
     var showChannel = true
     var showDay = false
+    /// Vorschautext in voller Länge zeigen
+    var showDesc = false
 
     var body: some View {
         let now = store.now
@@ -355,13 +377,18 @@ struct ListRow: View {
                 HStack(spacing: 6) {
                     Text(programme.title).font(.headline).foregroundStyle(Theme.text).lineLimit(2)
                     if programme.isTip { Image(systemName: "star.fill").font(.caption2).foregroundStyle(Theme.amber) }
-                    if store.hasReminder(programme) { Image(systemName: "bell.fill").font(.caption2).foregroundStyle(Theme.amber) }
+                    if store.hasReminder(programme) || store.isFollowed(programme.title) { Image(systemName: "bell.fill").font(.caption2).foregroundStyle(Theme.amber) }
                 }
                 if let s = programme.subtitle {
                     Text(s).font(.subheadline).foregroundStyle(Theme.dim).lineLimit(1)
                 }
                 Text(showChannel ? "\(store.channel(programme.channelID)?.name ?? "") · \(programme.genreLine)" : programme.genreLine)
                     .font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
+                if showDesc, let d = programme.desc {
+                    Text(d).font(.subheadline).foregroundStyle(Theme.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 2)
+                }
                 if running { ProgressLine(value: programme.progress(at: now), height: 3).padding(.top, 4) }
             }
             Spacer(minLength: 0)

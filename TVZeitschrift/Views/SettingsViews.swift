@@ -1,41 +1,135 @@
 import SwiftUI
 
-// MARK: - Suche
+// MARK: - Suche mit Erinnerungen
+
+struct SearchGroup: Identifiable {
+    var id: String { title }
+    let title: String
+    let items: [Programme]
+}
 
 struct SearchView: View {
     @EnvironmentObject var store: EPGStore
-    @Environment(\.dismiss) private var dismiss
     @Binding var detail: Programme?
     @State private var query = ""
 
     var body: some View {
         NavigationStack {
-            ZStack {
+            ZStack(alignment: .top) {
                 AppBackground()
-                let results = store.search(query)
                 ScrollView {
-                    LazyVStack(spacing: 10) {
-                        if query.count >= 2 && results.isEmpty {
-                            Text("Nichts gefunden.").foregroundStyle(Theme.muted).padding(.top, 40)
-                        }
-                        ForEach(results.prefix(150)) { p in
-                            ListRow(programme: p, showDay: true)
-                                .onTapGesture {
-                                    dismiss()
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { detail = p }
-                                }
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        if query.trimmingCharacters(in: .whitespaces).count < 2 {
+                            overview
+                        } else {
+                            results
                         }
                     }
                     .padding(14)
                 }
+                .scrollDismissesKeyboard(.immediately)
+                StatusBanner().padding(.horizontal, 16).padding(.top, 10)
             }
             .navigationTitle("Suche")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Sendung, Film, Serie …")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button("Fertig") { dismiss() } }
+            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Sendung, Serie, Film – z. B. GZSZ")
+        }
+    }
+
+    private func groups(_ list: [Programme]) -> [SearchGroup] {
+        var order: [String] = []
+        var map: [String: [Programme]] = [:]
+        for p in list {
+            if map[p.title] == nil { order.append(p.title) }
+            map[p.title, default: []].append(p)
+        }
+        return order.map { SearchGroup(title: $0, items: map[$0] ?? []) }
+    }
+
+    @ViewBuilder
+    private var results: some View {
+        let list = store.search(query)
+        if list.isEmpty {
+            Text("Nichts gefunden. Gesucht wird in den nächsten \(store.days) Tagen auf deinen Sendern.")
+                .font(.subheadline).foregroundStyle(Theme.muted).padding(.top, 30)
+        }
+        ForEach(groups(list)) { g in
+            FollowHeader(title: g.title, count: g.items.count)
+                .padding(.top, 8)
+            ForEach(g.items.prefix(30)) { p in
+                ListRow(programme: p, showDay: true, showDesc: true)
+                    .onTapGesture { detail = p }
             }
         }
+    }
+
+    @ViewBuilder
+    private var overview: some View {
+        if store.followed.isEmpty && !store.watchlist.contains(where: { store.hasReminder($0) }) {
+            VStack(spacing: 12) {
+                Image(systemName: "bell.badge.fill")
+                    .font(.system(size: 44, weight: .light))
+                    .foregroundStyle(Theme.accent)
+                Text("Nie wieder etwas verpassen").font(Theme.display(20))
+                Text("Suche nach einer Sendung, z. B. „GZSZ“, und tippe auf die Glocke. Du bekommst dann vor jeder Folge eine Mitteilung.")
+                    .font(.subheadline).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
+            }
+            .padding(30).frame(maxWidth: .infinity)
+        }
+        if !store.followed.isEmpty {
+            SectionLabel(text: "Serien-Erinnerungen")
+            ForEach(store.followed, id: \.self) { key in
+                let next = store.followedAirings().filter { $0.title.lowercased() == key }
+                FollowHeader(title: next.first?.title ?? key.capitalized, count: next.count)
+            }
+            let upcoming = Array(store.followedAirings().prefix(10))
+            if !upcoming.isEmpty {
+                SectionLabel(text: "Nächste Folgen").padding(.top, 8)
+                ForEach(upcoming) { p in
+                    ListRow(programme: p, showDay: true, showDesc: true).onTapGesture { detail = p }
+                }
+            }
+        }
+        let single = store.watchlist.filter { store.hasReminder($0) && $0.stop > Date() }
+        if !single.isEmpty {
+            SectionLabel(text: "Einzelne Erinnerungen").padding(.top, 8)
+            ForEach(single) { p in ListRow(programme: p, showDay: true).onTapGesture { detail = p } }
+        }
+    }
+}
+
+/// Titelzeile mit Glocke „bei jeder Folge erinnern“
+struct FollowHeader: View {
+    @EnvironmentObject var store: EPGStore
+    let title: String
+    let count: Int
+
+    var body: some View {
+        let on = store.isFollowed(title)
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(Theme.display(18)).foregroundStyle(Theme.text).lineLimit(2)
+                Text(count == 1 ? "1 Termin" : "\(count) Termine").font(.caption).foregroundStyle(Theme.muted)
+            }
+            Spacer()
+            Button {
+                Task { await store.toggleFollow(title) }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: on ? "bell.fill" : "bell.badge")
+                    Text(on ? "Erinnert" : "Jede Folge")
+                }
+                .font(.caption.weight(.bold))
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .foregroundStyle(on ? .white : Theme.dim)
+                .background {
+                    if on { Capsule().fill(Theme.accent) } else { Capsule().fill(Color.white.opacity(0.08)) }
+                }
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 4)
     }
 }
 
@@ -155,6 +249,19 @@ struct MenuView: View {
                     NavigationLink { ChannelEditor() } label: {
                         Label("Senderliste bearbeiten", systemImage: "list.number")
                     }
+                }
+
+                Section {
+                    Picker("Erinnern", selection: $store.leadMinutes) {
+                        Text("Zum Beginn").tag(0)
+                        Text("5 Min. vorher").tag(5)
+                        Text("10 Min. vorher").tag(10)
+                        Text("15 Min. vorher").tag(15)
+                        Text("30 Min. vorher").tag(30)
+                    }
+                    .onChange(of: store.leadMinutes) { _, _ in Task { await store.rescheduleEverything() } }
+                } header: {
+                    Text("Mitteilungen")
                 }
 
                 Section {

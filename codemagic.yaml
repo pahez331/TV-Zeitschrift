@@ -44,8 +44,10 @@ workflows:
         cd "$CM_BUILD_DIR/${PROJ_DIR}"
         mkdir -p Payload
         cp -R build/Release-iphoneos/TVZeitschrift.app Payload/
-        # Ad-hoc-Signatur, damit Signier-Apps (ArcticSign) alles übernehmen
-        codesign --force --sign - Payload/TVZeitschrift.app
+        ls Payload/TVZeitschrift.app/PlugIns
+        # Ad-hoc-Signatur (erst Widget, dann App), damit Signier-Apps (ArcticSign) alles übernehmen
+        codesign --force --sign - --entitlements "$CM_BUILD_DIR/TVWidget.entitlements" Payload/TVZeitschrift.app/PlugIns/TVWidget.appex
+        codesign --force --sign - --entitlements "$CM_BUILD_DIR/TVZeitschrift.entitlements" Payload/TVZeitschrift.app
         zip -qry "$CM_BUILD_DIR/TV-Zeitschrift.ipa" Payload
     - name: Als GitHub-Release veröffentlichen (fester Download-Link)
       script: |

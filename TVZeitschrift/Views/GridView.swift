@@ -8,7 +8,7 @@ struct GridView: View {
 
     private let perMinute: CGFloat = 4
     private let rowHeight: CGFloat = 68
-    private let logoWidth: CGFloat = 58
+    private let logoWidth: CGFloat = 46
     private let headerHeight: CGFloat = 30
 
     var body: some View {
@@ -42,13 +42,14 @@ struct GridView: View {
             HStack(alignment: .top, spacing: 0) {
                 // Senderspalte
                 VStack(spacing: 0) {
-                    Color.clear.frame(height: headerHeight)
+                    Color.clear.frame(width: logoWidth, height: headerHeight)
                     ForEach(store.channels) { ch in
-                        ChannelLogo(channel: ch, size: 38)
+                        ChannelLogo(channel: ch, size: 36)
                             .frame(width: logoWidth, height: rowHeight)
                     }
                 }
-                .background(Theme.bg.opacity(0.6))
+                .frame(width: logoWidth)
+                .padding(.leading, 6)
 
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
